@@ -17,3 +17,20 @@ eager and compiled runs from identical weights. Use CUDA events with synchroniza
 boundaries. Track examples and optimizer updates to a fixed validation target across several seeds.
 Tune each optimizer on the same budget. Add sampled gradient and update norms only after measuring
 their overhead. A future exact-replay experiment should also capture sampler and augmentation RNG state.
+
+## Reading training metrics
+
+Progress lines show cumulative averages since the start of the current epoch. Each epoch adds a row
+to `summary.csv` and, when enabled, WandB. Skipped validation leaves evaluation cells empty and
+does not trigger a checkpoint. Resuming an older run leaves new columns empty for historical rows.
+
+| Column | Meaning |
+| --- | --- |
+| `train_time` | Wall seconds from before loader iteration through the final training update, excluding validation and checkpoint writes |
+| `train_throughput` | Images actually consumed divided by training seconds |
+| `step_time_ms` | Mean end-to-end milliseconds per update window, including all accumulated microbatches and a partial final window |
+| `peak_memory_gib` | Peak PyTorch CUDA tensor allocation during training in GiB, empty on CPU |
+
+Timing includes data waits, logging and any first-use compilation. Compare steady-state epochs separately.
+An FP16 update skipped by the loss scaler still counts as a window. Peak allocation includes live model
+and optimizer tensors and excludes unused allocator cache and memory allocated outside PyTorch.

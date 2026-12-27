@@ -109,6 +109,13 @@ def test_resume_auto_in_place(monkeypatch, tmp_path, image_folder):
     assert _summary_epochs(exp_dir) == [0, 1]
     assert _checkpoint_epoch(exp_dir / 'last.pth.tar') == 1
 
+    # Simulate the six-column summary produced before performance metrics were added.
+    summary = exp_dir / 'summary.csv'
+    with summary.open() as f:
+        old_rows = [row[:6] for row in csv.reader(f)]
+    with summary.open('w') as f:
+        csv.writer(f).writerows(old_rows)
+
     # same command without the stop, picks up from last.pth.tar and runs the remaining epochs in the same dir
     _run_train(monkeypatch, _train_args(image_folder, tmp_path, **base))
     assert _summary_epochs(exp_dir) == [0, 1, 2, 3]
@@ -118,6 +125,8 @@ def test_resume_auto_in_place(monkeypatch, tmp_path, image_folder):
     # model_best tracks the best metric over the whole run, not just the epochs after the resume
     with (exp_dir / 'summary.csv').open() as f:
         rows = list(csv.DictReader(f))
+    assert rows[0]['train_time'] == '' and float(rows[2]['train_time']) > 0
+    assert rows[0]['lr'] == old_rows[1][-1]
     best = max(range(len(rows)), key=lambda i: (float(rows[i]['eval_top1']), -i))
     assert _checkpoint_epoch(exp_dir / 'model_best.pth.tar') == best
     # args.yaml records the command as given, so re-running it is idempotent
@@ -196,7 +205,11 @@ def test_accumulation_partial_window() -> None:
         args = train.parser.parse_args(['--grad-accum-steps', str(steps), '--no-prefetcher'])
         loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(images, labels), batch_size=batch)
         optimizer = torch.optim.SGD(net.parameters(), lr=0.1, momentum=0.9)
-        train.train_one_epoch(0, net, loader, criterion, optimizer, None, None, None, args, torch.device('cpu'))
+        metrics = train.train_one_epoch(1, net, loader, criterion, optimizer, None, None, None, args, torch.device('cpu'))
+        assert metrics['train_time'] > 0
+        assert metrics['train_throughput'] * metrics['train_time'] == pytest.approx(8)
+        assert metrics['step_time_ms'] == pytest.approx(metrics['train_time'] * 1000 / 2)
+        assert metrics['peak_memory_gib'] is None
     torch.testing.assert_close(model.state_dict(), reference.state_dict())
 
 
@@ -210,3 +223,17 @@ def test_config_precedence(monkeypatch, tmp_path) -> None:
     args, _ = train._parse_args()
     assert args.opt == 'adamw' and args.lr == 0.002
     assert train.parser.parse_args([]).opt == 'sgd'
+
+
+@pytest.mark.usefixtures('isolate_cli_backend_flags')
+def test_epoch_metrics_with_skipped_validation(monkeypatch, tmp_path, image_folder) -> None:
+    _run_train(monkeypatch, _train_args(
+        image_folder, tmp_path, experiment='metrics', epochs=2, val_interval=2, log_interval=1,
+    ))
+    with (tmp_path / 'metrics' / 'summary.csv').open() as f:
+        first, last = csv.DictReader(f)
+    assert first['eval_top1'] == '' and last['eval_top1']
+    for row in (first, last):
+        assert float(row['train_time']) * float(row['train_throughput']) == pytest.approx(8)
+        assert float(row['step_time_ms']) > 0
+        assert row['peak_memory_gib'] == ''

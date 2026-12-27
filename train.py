@@ -7,6 +7,7 @@ Hacked together by / Copyright 2020 Ross Wightman (https://github.com/rwightman)
 import argparse
 import logging
 import math
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -242,9 +243,15 @@ def train_one_epoch(
 
     batches = len(loader)
     steps = args.grad_accum_steps
-    updates = epoch * math.ceil(batches / steps)
+    first_update = epoch * math.ceil(batches / steps)
+    updates = first_update
     total = torch.zeros((), device=device, dtype=torch.float64)
     samples = 0
+    cuda = device.type == 'cuda'
+    if cuda:
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+    start = time.perf_counter()
     optimizer.zero_grad(set_to_none=True)
     for i, (images, targets) in enumerate(loader):
         if args.no_prefetcher:
@@ -277,10 +284,27 @@ def train_one_epoch(
             if scheduler is not None and args.sched_on_updates:
                 scheduler.step_update(updates)
             if updates % args.log_interval == 0:
-                _logger.info('Epoch %d batch %d/%d loss %.5f', epoch, i + 1, batches, total.item() / samples)
+                # Reading loss already waits for the current training stream.
+                avg_loss = total.item() / samples
+                elapsed = time.perf_counter() - start
+                _logger.info(
+                    'Epoch %d batch %d/%d loss %.5f lr %.3g | %.1f img/s | %.2f ms/update | peak %s',
+                    epoch, i + 1, batches, avg_loss, optimizer.param_groups[0]['lr'],
+                    samples / elapsed, 1000 * elapsed / (updates - first_update),
+                    f'{torch.cuda.max_memory_allocated(device) / 2**30:.2f} GiB' if cuda else 'N/A',
+                )
     if not samples:
         raise ValueError('Empty training loader. Check batch size and dataset split.')
-    return {'loss': total.item() / samples}
+    if cuda:
+        torch.cuda.synchronize(device)
+    elapsed = time.perf_counter() - start
+    return dict(
+        loss=total.item() / samples,
+        train_time=elapsed,
+        train_throughput=samples / elapsed,
+        step_time_ms=1000 * elapsed / (updates - first_update),
+        peak_memory_gib=torch.cuda.max_memory_allocated(device) / 2**30 if cuda else None,
+    )
 
 
 @torch.no_grad()
@@ -362,7 +386,8 @@ def main() -> None:
 
     (output / 'args.yaml').write_text(args_text)
     summary = output / 'summary.csv'
-    utils.trim_summary(summary, start)
+    performance_fields = ('train_time', 'train_throughput', 'step_time_ms', 'peak_memory_gib')
+    utils.trim_summary(summary, start, extra_fields=performance_fields)
     if args.log_wandb:
         import wandb
         wandb.init(project=args.wandb_project, name=name, config=vars(args), id=args.wandb_resume_id,
@@ -376,17 +401,24 @@ def main() -> None:
             epoch, model, train_loader, criterion, optimizer, scheduler, scaler, mix, args, device,
         )
         completed = epoch + 1
-        if completed % args.val_interval and completed != stop and completed not in args.save_epochs:
-            if scheduler is not None and not args.sched_on_updates:
-                scheduler.step(completed)
-            continue
-        eval_metrics = validate(model, val_loader, args, device)
+        evaluate = completed % args.val_interval == 0 or completed == stop or completed in args.save_epochs
+        eval_metrics = validate(model, val_loader, args, device) if evaluate else dict(loss=None, top1=None, top5=None)
         lr = sum(g['lr'] for g in optimizer.param_groups) / len(optimizer.param_groups)
-        _logger.info('Epoch %d lr=%g train=%s validation=%s', epoch, lr, train_metrics, eval_metrics)
-        utils.update_summary(epoch, train_metrics, eval_metrics, summary, lr=lr, log_wandb=args.log_wandb)
-        saver.save_checkpoint(epoch, metric=eval_metrics['top1'])
-        if completed in args.save_epochs:
-            saver.save_milestone(completed)
+        loss = train_metrics.pop('loss')
+        peak = train_metrics['peak_memory_gib']
+        _logger.info(
+            'Epoch %d lr=%g loss=%.5f | %.2f s | %.1f img/s | %.2f ms/update | peak %s | validation=%s',
+            epoch, lr, loss, train_metrics['train_time'], train_metrics['train_throughput'],
+            train_metrics['step_time_ms'], f'{peak:.2f} GiB' if peak is not None else 'N/A',
+            eval_metrics if evaluate else 'skipped',
+        )
+        utils.update_summary(
+            epoch, {'loss': loss}, eval_metrics, summary, lr=lr, log_wandb=args.log_wandb, extra_metrics=train_metrics,
+        )
+        if evaluate:
+            saver.save_checkpoint(epoch, metric=eval_metrics['top1'])
+            if completed in args.save_epochs:
+                saver.save_milestone(completed)
         if scheduler is not None and not args.sched_on_updates:
             scheduler.step(completed)
     if args.log_wandb:

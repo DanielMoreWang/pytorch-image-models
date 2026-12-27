@@ -31,7 +31,7 @@ def get_outdir(path, *paths, inc=False):
     return outdir
 
 
-def trim_summary(filename, start_epoch):
+def trim_summary(filename, start_epoch, extra_fields: tuple[str, ...] = ()):
     """Drop summary rows at or after ``start_epoch`` so a run resumed into its own output dir doesn't duplicate them.
 
     A fresh run (``start_epoch == 0``) into a directory with an old summary starts a new file.
@@ -44,7 +44,9 @@ def trim_summary(filename, start_epoch):
         return
     header, body = rows[0], rows[1:]
     keep = [r for r in body if r and r[0] != 'epoch' and int(float(r[0])) < start_epoch]
-    if len(keep) == len(body):
+    # Older runs lack performance columns. Preserve historical values and leave new cells empty.
+    missing = [field for field in extra_fields if field not in header]
+    if len(keep) == len(body) and not missing:
         return
     _logger.info(
         f'Dropping {len(body) - len(keep)} rows at or after epoch {start_epoch} from {filename}'
@@ -52,8 +54,8 @@ def trim_summary(filename, start_epoch):
     with open(filename, mode='w', newline='') as cf:
         writer = csv.writer(cf)
         if keep:
-            writer.writerow(header)
-            writer.writerows(keep)
+            writer.writerow(header + missing)
+            writer.writerows(row + [''] * len(missing) for row in keep)
 
 
 def update_summary(
@@ -64,6 +66,7 @@ def update_summary(
         lr=None,
         write_header=None,
         log_wandb=False,
+        extra_metrics: dict | None = None,
 ):
     """Append an epoch's metrics to the summary CSV. By default a header is written when the file is new or empty."""
     rowd = OrderedDict(epoch=epoch)
@@ -72,6 +75,8 @@ def update_summary(
         rowd.update([('eval_' + k, v) for k, v in eval_metrics.items()])
     if lr is not None:
         rowd['lr'] = lr
+    if extra_metrics:
+        rowd.update(extra_metrics)
     if log_wandb:
         wandb.log(rowd)
     if write_header is None:
