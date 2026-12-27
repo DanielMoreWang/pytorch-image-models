@@ -1,0 +1,35 @@
+paths:
+  repo_root: ..
+  dataset_root: ../../../datasets/imagenet100
+
+dataset:
+  name: imagenet100
+  variant: cmc
+  num_classes: 100
+  directories:
+    raw: raw
+    train: train
+    val: val
+    metadata: metadata
+  source:
+    counts_file: counts.json
+    train_pattern: "imagenet100-train-*.tar"
+    val_pattern: "imagenet100-validation-*.tar"
+  expected:
+    train_shards: 124
+    val_shards: 20
+    train_samples: 126689
+    val_samples: 5000
+    val_samples_per_class: 50
+
+preparation:
+  preserve_original_images: true
+  overwrite: false
+  verify_images: true
+  num_workers: 4
+  show_progress: true
+
+validation:
+  batch_size: 32
+  image_size: 224
+  num_workers: 4
