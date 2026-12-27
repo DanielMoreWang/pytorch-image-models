@@ -46,9 +46,6 @@ except ImportError as e:
 
 has_compile = hasattr(torch, 'compile')
 
-if torch.cuda.is_available():
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.benchmark = True
 _logger = logging.getLogger('validate')
 
 
@@ -75,8 +72,8 @@ parser.add_argument('--device', default='cuda', type=str,
                     help="device to run benchmark on")
 
 # common inference / train args
-parser.add_argument('--model', '-m', metavar='NAME', default='resnet50',
-                    help='model architecture (default: resnet50)')
+parser.add_argument('--model', '-m', metavar='NAME', default='vit_tiny_patch16_224',
+                    help='model architecture (default: vit_tiny_patch16_224)')
 parser.add_argument('-b', '--batch-size', default=256, type=int,
                     metavar='N', help='mini-batch size (default: 256)')
 parser.add_argument('--img-size', default=None, type=int,
@@ -246,7 +243,7 @@ class BenchmarkRunner:
                 model_name,
                 kwargs,
                 num_classes=kwargs.pop('num_classes', None),
-                global_pool=kwargs.pop('gp', 'fast'),
+                global_pool=kwargs.pop('gp', None),
                 scriptable=torchscript,
                 drop_rate=kwargs.pop('drop', 0.0),
                 drop_path_rate=kwargs.pop('drop_path', None),
@@ -286,7 +283,7 @@ class BenchmarkRunner:
         self.example_inputs = None
         self.num_warm_iter = num_warm_iter
         self.num_bench_iter = num_bench_iter
-        self.log_freq = num_bench_iter // 5
+        self.log_freq = max(1, num_bench_iter // 5)
         if 'cuda' in self.device:
             self.time_fn = partial(cuda_timestamp, device=self.device)
         else:
@@ -626,7 +623,10 @@ def benchmark(args):
     return model_results
 
 
-def main():
+def main() -> None:
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
     setup_default_logging()
     args = parser.parse_args()
     model_cfgs = []

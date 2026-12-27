@@ -90,41 +90,41 @@ def test_safe_model_name():
 @pytest.mark.parametrize('pretrained', [False, True])
 def test_list_models_filter_types(pretrained):
     # str, list, tuple, set, and generator filters should all behave the same, incl. w/ tag expansion
-    expected = list_models(['resnet50*', 'resnet18*'], pretrained=pretrained, exclude_filters=['*.a1_in1k'])
+    expected = list_models(['vit_tiny_patch16_224*', 'vit_small_patch16_224*'], pretrained=pretrained, exclude_filters=['*.augreg_in21k_ft_in1k'])
     assert expected
     include_fns = (
-        lambda: ('resnet50*', 'resnet18*'),
-        lambda: {'resnet50*', 'resnet18*'},
-        lambda: (f for f in ('resnet50*', 'resnet18*')),
+        lambda: ('vit_tiny_patch16_224*', 'vit_small_patch16_224*'),
+        lambda: {'vit_tiny_patch16_224*', 'vit_small_patch16_224*'},
+        lambda: (f for f in ('vit_tiny_patch16_224*', 'vit_small_patch16_224*')),
     )
     for include_fn in include_fns:
-        assert list_models(include_fn(), pretrained=pretrained, exclude_filters='*.a1_in1k') == expected
-        assert list_models(include_fn(), pretrained=pretrained, exclude_filters={'*.a1_in1k'}) == expected
+        assert list_models(include_fn(), pretrained=pretrained, exclude_filters='*.augreg_in21k_ft_in1k') == expected
+        assert list_models(include_fn(), pretrained=pretrained, exclude_filters={'*.augreg_in21k_ft_in1k'}) == expected
 
 
 def test_list_pretrained_exclude_filters_str():
-    as_str = list_pretrained('resnet*', exclude_filters='*.a1_in1k')
+    as_str = list_pretrained('vit_*', exclude_filters='*.augreg_in21k_ft_in1k')
     assert as_str
-    assert as_str == list_pretrained('resnet*', exclude_filters=['*.a1_in1k'])
-    assert not any(m.endswith('.a1_in1k') for m in as_str)
+    assert as_str == list_pretrained('vit_*', exclude_filters=['*.augreg_in21k_ft_in1k'])
+    assert not any(m.endswith('.augreg_in21k_ft_in1k') for m in as_str)
 
 
 def test_unknown_module_lookup_no_side_effects():
     modules = list_modules()
     assert list_models(module='not_a_timm_module') == []
-    assert not is_model_in_modules('resnet50', {'not_a_timm_module'})
+    assert not is_model_in_modules('vit_tiny_patch16_224', {'not_a_timm_module'})
     assert list_modules() == modules
-    assert list_models(module={'resnet'}) == list_models(module='resnet')
-    assert is_model_in_modules('resnet50', 'resnet')
+    assert list_models(module={'vision_transformer'}) == list_models(module='vision_transformer')
+    assert is_model_in_modules('vit_tiny_patch16_224', 'vision_transformer')
 
 
 def test_get_arch_pretrained_cfgs_returns_copies():
     assert get_arch_pretrained_cfgs('not_a_timm_model') == {}
-    cfgs = get_arch_pretrained_cfgs('resnet50')
-    cfg = cfgs['resnet50.a1_in1k']
+    cfgs = get_arch_pretrained_cfgs('vit_tiny_patch16_224')
+    cfg = cfgs['vit_tiny_patch16_224.augreg_in21k_ft_in1k']
     orig_mean = cfg.mean
     cfg.mean = (0., 0., 0.)
-    assert get_pretrained_cfg('resnet50.a1_in1k').mean == orig_mean
+    assert get_pretrained_cfg('vit_tiny_patch16_224.augreg_in21k_ft_in1k').mean == orig_mean
 
 
 @pytest.fixture

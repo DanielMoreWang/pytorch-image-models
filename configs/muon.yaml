@@ -1,0 +1,6 @@
+opt: muon
+lr: 0.02
+momentum: 0.95
+weight_decay: 0.05
+opt_kwargs:
+  fallback_lr_scale: 0.05

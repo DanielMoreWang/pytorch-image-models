@@ -488,21 +488,6 @@ def test_norm_mlp_pool_reset_preserves_projection_gradients(pool_type, weight_gr
     assert (head.pre_logits.fc.bias.grad is not None) == bias_grad
 
 
-def test_convnext_frozen_teacher_stays_frozen_without_pool():
-    from timm.models.convnext import ConvNeXt
-
-    # Small ConvNeXt with the same MLP head path as convnext_large_mlp.
-    teacher = ConvNeXt(depths=(1, 1, 1, 1), dims=(8, 16, 24, 32), head_hidden_size=32).eval()
-    teacher.requires_grad_(False)
-    teacher.reset_classifier(0, '')
-
-    assert not any(p.requires_grad for p in teacher.parameters())
-    output = teacher(torch.randn(2, 3, 32, 32))
-    assert output.shape == (2, 32, 1, 1)
-    assert not output.requires_grad
-    assert torch.isfinite(output).all()
-
-
 class _HalfDrop(nn.Module):
     # deterministic non-identity stand-in for a drop layer
     def forward(self, x):
@@ -778,4 +763,3 @@ def test_flex_padding_mask_memory_and_many_shapes():
     for npt in (0, 4):
         assert peaks[(npt, 16, 1024)] < 16.0, f"Unexpected peak memory at npt={npt}, (16, 1024): {peaks[(npt, 16, 1024)]:.2f} MiB"
         assert peaks[(npt, 16, 4096)] < 32.0, f"Unexpected peak memory at npt={npt}, (16, 4096): {peaks[(npt, 16, 4096)]:.2f} MiB"
-

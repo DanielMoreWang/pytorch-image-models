@@ -1,0 +1,5 @@
+opt: adamw
+lr: 0.001
+weight_decay: 0.05
+opt_kwargs:
+  fused: true

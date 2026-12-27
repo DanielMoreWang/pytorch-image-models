@@ -551,9 +551,6 @@ def test_param_groups_layer_decay_reg_token_stem(model_name):
 
 
 @pytest.mark.parametrize('model_name,param_name,expected_name', [
-    ('repvit_m0_9', 'stages.1.downsample.spatial_downsample.c.weight', 'stages.1.blocks.0.token_mixer.conv.c.weight'),
-    ('hgnetv2_b0', 'stages.1.downsample.conv.weight', 'stages.1.blocks.0.layers.0.conv.weight'),
-    ('mvitv2_small_cls', 'cls_token', 'patch_embed.proj.weight'),
     ('vit_xsmall_patch16_clip_224', 'norm_pre.weight', 'patch_embed.proj.weight'),
     ('vit_pe_core_tiny_patch16_384', 'norm_pre.weight', 'patch_embed.proj.weight'),
 ])

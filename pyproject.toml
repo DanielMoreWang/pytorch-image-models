@@ -7,7 +7,7 @@ name = "timm"
 authors = [
     {name = "Ross Wightman", email = "ross@huggingface.co"},
 ]
-description = "PyTorch Image Models"
+description = "ViT optimizer research fork of PyTorch Image Models"
 readme = "README.md"
 requires-python = ">=3.10"
 keywords = ["pytorch", "image-classification"]
@@ -30,7 +30,9 @@ classifiers = [
         'Topic :: Software Development :: Libraries :: Python Modules',
 ]
 dependencies = [
-        'torch',
+        'torch>=2.0',
+        'numpy',
+        'pillow',
         'torchvision',
         'pyyaml',
         'huggingface_hub',

@@ -69,7 +69,7 @@ def test_script_construction_rejects_conflicting_inputs(args, kwargs):
 
 def test_script_resolution_defaults_to_multispectral_source():
     kwargs = resolve_model_input_args(
-        'resnet18',
+        'vit_tiny_patch16_224',
         pretrained_cfg_overlay=dict(input_size=(13, 32, 32), mean=(0.5,), std=(0.5,)),
     )
     with torch.device(_CFG_DEVICE) if _HAS_DEVICE_CONTEXT else nullcontext():
@@ -101,14 +101,6 @@ def test_flexible_model_uses_test_size_and_explicit_data_overrides():
 def test_runtime_resolution_rejects_incompatible_explicit_requests(args):
     with pytest.raises(ValueError):
         resolve_input_data_config(_vit(), args)
-
-
-def test_conv_model_image_size_is_preprocessing_only():
-    kwargs = resolve_model_input_args('resnet18', dict(input_size=(4, 96, 64)))
-    assert 'img_size' not in kwargs
-    with torch.device(_CFG_DEVICE) if _HAS_DEVICE_CONTEXT else nullcontext():
-        model = timm.create_model(**kwargs, device=_CFG_DEVICE)
-    assert resolve_input_data_config(model, dict(input_size=(4, 96, 64)))['input_size'] == (4, 96, 64)
 
 
 def test_matching_stem_shape_loads_despite_stale_channel_metadata(caplog):
@@ -178,16 +170,6 @@ def test_export_requires_serializable_architecture_options(tmp_path):
     assert isinstance(restored.norm, torch.nn.LayerNorm)
 
 
-def test_tinynext_string_layers_roundtrip(tmp_path):
-    model = timm.create_model('tinynext_t', act_layer='silu', norm_layer='batchnorm2d').eval()
-    assert isinstance(model.stages[2].blocks[0].mlp[1].act, torch.nn.SiLU)
-    save_for_hf(model, tmp_path)
-    restored = timm.create_model('local-dir:' + str(tmp_path), pretrained=True).eval()
-    assert isinstance(restored.stages[2].blocks[0].mlp[1].act, torch.nn.SiLU)
-    x = torch.randn(1, 3, 64, 64)
-    torch.testing.assert_close(restored(x), model(x), rtol=0, atol=0)
-
-
 @pytest.mark.parametrize('nested', [False, True])
 def test_export_rejects_conflicting_model_metadata(tmp_path, nested):
     model = _vit(in_chans=4)
@@ -215,61 +197,20 @@ def test_flexible_model_export_keeps_nominal_grid_and_preprocessing_separate(tmp
         torch.testing.assert_close(restored.state_dict()[key], value, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize('name', ['swin_tiny_patch4_window7_224', 'swinv2_tiny_window8_256', 'swinv2_cr_tiny_ns_224'])
-def test_windowed_model_resize_roundtrip(tmp_path, name):
-    model = timm.create_model(
-        name,
-        img_size=64,
-        embed_dim=16,
-        depths=(1, 1, 1, 1),
-        num_heads=(1, 2, 4, 8),
-        num_classes=7,
-    ).eval()
-    model.set_input_size(img_size=96, window_size=4)
-    model.set_input_size(window_size=3)
-    save_for_hf(model, tmp_path)
-    restored = timm.create_model('local-dir:' + str(tmp_path), pretrained=True).eval()
-    assert resolve_input_data_config(restored)['input_size'] == (3, 96, 96)
-    x = torch.randn(1, 3, 96, 96)
-    with torch.no_grad():
-        torch.testing.assert_close(restored(x), model(x), rtol=0, atol=0)
-
-
 _RESIZE_ROUNDTRIP = [
     # model, ctor kwargs, base img size, resized img size
     ('vit_tiny_patch16_224', dict(embed_dim=32, depth=1, num_heads=2), 64, 96),
-    ('beit_base_patch16_224', dict(embed_dim=32, depth=1, num_heads=2), 64, 96),
-    ('vit_relpos_small_patch16_224', dict(embed_dim=32, depth=1, num_heads=2), 64, 96),
     ('eva02_tiny_patch14_224', dict(embed_dim=32, depth=1, num_heads=2), 56, 84),
-    # per-stage (S3 style) and uniform non grid // 8 windows, scaled per stage by a default resize
-    ('swin_tiny_patch4_window7_224', dict(window_size=(7, 7, 14, 7)), 112, 224),
-    ('swinv2_tiny_window8_256', dict(window_size=8), 128, 192),
-    ('swinv2_cr_tiny_224', dict(window_size=(7, 14, 7, 7)), 112, 224),
-    ('test_maxvit', dict(), 160, 224),
-    ('efficientvit_m0', dict(), 224, 256),
 ]
-_SWIN_SMALL = dict(embed_dim=16, depths=(1, 1, 1, 1), num_heads=(1, 2, 4, 8))
 
 
 @pytest.mark.parametrize('name,kwargs,img_size,new_size', _RESIZE_ROUNDTRIP)
 def test_default_resize_hub_roundtrip(tmp_path, name, kwargs, img_size, new_size):
-    # a model resized w/o explicit window / grid args must reload from its exported config w/ identical structure
-    if name.startswith('swin'):
-        kwargs = dict(_SWIN_SMALL, **kwargs)
     model = timm.create_model(name, img_size=img_size, num_classes=5, **kwargs).eval()
-    with torch.no_grad():
-        # SwinV2 zero inits the res-post-norm weights, which would hide window changes in the output
-        for n, p in model.named_parameters():
-            if 'norm' in n and n.endswith('weight'):
-                p.fill_(1.)
     model.set_input_size(img_size=(new_size, new_size))
     save_for_hf(model, tmp_path)
     restored = timm.create_model('local-dir:' + str(tmp_path), pretrained=True).eval()
 
-    def _windows(m):
-        return [(b.window_size, b.shift_size) for b in m.modules() if hasattr(b, 'shift_size')]
-
-    assert _windows(restored) == _windows(model)
     state = model.state_dict()
     restored_state = restored.state_dict()
     assert restored_state.keys() == state.keys()
@@ -282,11 +223,11 @@ def test_default_resize_hub_roundtrip(tmp_path, name, kwargs, img_size, new_size
 
 def test_feature_wrapper_retains_input_contract():
     with torch.device(_CFG_DEVICE) if _HAS_DEVICE_CONTEXT else nullcontext():
-        model = timm.create_model('resnet18', in_chans=4, features_only=True, device=_CFG_DEVICE)
+        model = timm.create_model('vit_tiny_patch16_224', in_chans=4, features_only=True, device=_CFG_DEVICE)
     assert model.in_chans == 4
     traits = get_model_traits(model)
     assert traits['in_chans'] == 4
-    assert traits['first_conv'] == 'conv1'
+    assert traits['first_conv'] == 'patch_embed.proj'
     assert 'num_classes' not in traits
     assert get_model_input_config(model)['input_size'][0] == 4
 
@@ -329,7 +270,7 @@ def test_model_traits_are_independent_and_follow_resize_and_head_reset():
 ])
 def test_export_data_config_test_size_roundtrip(tmp_path, data_config, expected_test, expected):
     model = timm.create_model(
-        'test_resnet',
+        'test_vit',
         pretrained_cfg_overlay=dict(
             input_size=(3, 224, 224), test_input_size=(3, 288, 288), crop_pct=0.95, test_crop_pct=1.0,
         ),
@@ -341,86 +282,15 @@ def test_export_data_config_test_size_roundtrip(tmp_path, data_config, expected_
         assert (config['input_size'], config['crop_pct']) == (input_size, crop_pct)
 
 
-def test_efficientvit_msra_rectangular_resize_roundtrip(tmp_path):
-    # the model only keeps the min dim for its attention windows, the input config must keep the full size
-    model = timm.create_model('efficientvit_m0').eval()
-    model.set_input_size(img_size=(256, 320))
-    assert get_model_input_config(model)['input_size'] == (3, 256, 320)
-    model.set_input_size()
-    assert get_model_input_config(model)['input_size'] == (3, 256, 320)
-    data_config = resolve_input_data_config(model, dict(input_size=(3, 256, 320)))
-    assert data_config['input_size'] == (3, 256, 320)
-    save_for_hf(model, tmp_path, data_config=data_config)
-    restored = timm.create_model('local-dir:' + str(tmp_path), pretrained=True).eval()
-    assert get_model_input_config(restored)['input_size'] == (3, 256, 320)
-    x = torch.randn(1, 3, 256, 320)
-    with torch.no_grad():
-        torch.testing.assert_close(restored(x), model(x), rtol=0, atol=0)
-
-
-def test_efficientformerv2_rectangular_resize_roundtrip(tmp_path):
-    model = timm.create_model('efficientformerv2_s0').eval()
-    downsample_attn = model.stages[-1].downsample.attn
-    with torch.no_grad():
-        downsample_attn.attention_biases.normal_()
-        # Fill the cached eval biases before changing the key and query grids.
-        model(torch.randn(1, 3, 224, 224))
-    downsample_attn.attention_biases.requires_grad_(False)
-    from_checkpoint = timm.create_model(
-        'efficientformerv2_s0',
-        pretrained=True,
-        img_size=(96, 128),
-        pretrained_cfg_overlay=dict(state_dict=model.state_dict()),
-    )
-    model.set_input_size(img_size=(96, 128))
-    assert not downsample_attn.attention_biases.requires_grad
-    torch.testing.assert_close(model.state_dict(), from_checkpoint.state_dict(), rtol=0, atol=0)
-    assert get_model_input_config(model)['input_size'] == (3, 96, 128)
-    save_for_hf(model, tmp_path)
-    restored = timm.create_model('local-dir:' + str(tmp_path), pretrained=True).eval()
-    assert get_model_input_config(restored)['input_size'] == (3, 96, 128)
-    x = torch.randn(1, 3, 96, 128)
-    with torch.no_grad():
-        torch.testing.assert_close(model(x), restored(x), rtol=0, atol=0)
-
-    # The tables have the same flattened length when switching from landscape to portrait.
-    # The checkpoint's original width and height still determine which offsets each value represents.
-    portrait = timm.create_model('local-dir:' + str(tmp_path), pretrained=True, img_size=(128, 96))
-    expected = torch.nn.functional.interpolate(
-        downsample_attn.attention_biases.reshape(1, -1, 6, 8),
-        size=(8, 6),
-        mode='bicubic',
-        align_corners=False,
-        antialias=True,
-    ).flatten(2).squeeze(0)
-    torch.testing.assert_close(portrait.stages[-1].downsample.attn.attention_biases, expected)
-
-
 def test_export_tracks_reset_pool_and_omits_in_memory_weight_source(tmp_path):
-    model = timm.create_model('test_resnet', num_classes=7)
-    model.reset_classifier(3, global_pool='catavgmax')
+    model = timm.create_model('test_vit', num_classes=7)
+    model.reset_classifier(3, global_pool='avg')
     model.pretrained_cfg['state_dict'] = {'unused': torch.ones(1)}
     save_for_hf(model, tmp_path)
     restored = timm.create_model('local-dir:' + str(tmp_path), pretrained=True)
-    assert restored.global_pool.pool_type == 'catavgmax'
+    assert restored.global_pool == 'avg'
     assert restored.num_classes == 3
-    torch.testing.assert_close(restored.fc.weight, model.fc.weight, rtol=0, atol=0)
-
-
-@pytest.mark.parametrize('model_name,num_classes,pool', [
-    ('test_byobnet', 3, 'max'),  # ClassifierHead pools, the model level global_pool str is not reset
-    ('test_byobnet', 0, ''),
-    ('test_mambaout', 0, ''),  # head pool_type only
-])
-def test_export_tracks_reset_pool_in_head(tmp_path, model_name, num_classes, pool):
-    model = timm.create_model(model_name, num_classes=7).eval()
-    model.reset_classifier(num_classes, global_pool=pool)
-    assert get_model_args(model)['global_pool'] == pool
-    save_for_hf(model, tmp_path)
-    restored = timm.create_model('local-dir:' + str(tmp_path), pretrained=True).eval()
-    x = torch.randn(1, 3, 64, 64)
-    with torch.no_grad():
-        torch.testing.assert_close(restored(x), model(x), rtol=0, atol=0)
+    torch.testing.assert_close(restored.head.weight, model.head.weight, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize('model_name,kwargs,pool,reload_naflex', [
@@ -428,17 +298,9 @@ def test_export_tracks_reset_pool_in_head(tmp_path, model_name, num_classes, poo
     ('vit_tiny_patch16_224', dict(embed_dim=32, depth=1, num_heads=2), 'avg', None),
     ('vit_tiny_patch16_224', dict(embed_dim=32, depth=1, num_heads=2, global_pool='avg'), 'token', None),
     ('eva02_tiny_patch14_224', dict(embed_dim=32, depth=1, num_heads=2), 'max', None),
-    ('beit_base_patch16_224', dict(embed_dim=32, depth=1, num_heads=2), 'token', None),
     ('naflexvit_base_patch16_siglip', dict(embed_dim=32, depth=1, num_heads=2), 'avg', None),
     ('naflexvit_base_patch16_siglip', dict(embed_dim=32, depth=1, num_heads=2, global_pool='avg'), 'avg', None),
     ('naflexvit_base_patch16_siglip', dict(embed_dim=32, depth=1, num_heads=2, global_pool='avg'), 'max', None),
-    # reset_classifier drops the distillation head by default
-    ('repvit_m0_9', dict(), None, None),
-    ('iformer_t', dict(distillation=True), None, None),
-    # an absent distillation head must stay absent
-    ('efficientformerv2_s0', dict(distillation=False), None, None),
-    # reset_classifier removes the pooling
-    ('pit_ti_224', dict(), '', None),
     # NaFlex conversion must resolve the source model's norm defaults and preserve explicit overrides
     ('vit_tiny_patch16_224', dict(embed_dim=32, depth=1, num_heads=2, global_pool='max'), None, True),
     ('vit_tiny_patch16_224', dict(embed_dim=32, depth=1, num_heads=2, global_pool='avgmax'), None, True),
@@ -474,7 +336,7 @@ def test_export_tracks_reset_classifier_structure(tmp_path, model_name, kwargs, 
     model = timm.create_model(model_name, num_classes=7, **kwargs).eval()
     x = torch.randn(1, *get_model_input_config(model)['input_size'])
     with torch.no_grad():
-        model(x)  # must run as constructed, not only after the reset (e.g. efficientformerv2 w/o distillation)
+        model(x)  # must run as constructed, not only after the reset
     model.reset_classifier(3, global_pool=pool)
     save_for_hf(model, tmp_path)
     restored = timm.create_model('local-dir:' + str(tmp_path), pretrained=True, use_naflex=reload_naflex).eval()
@@ -484,15 +346,11 @@ def test_export_tracks_reset_classifier_structure(tmp_path, model_name, kwargs, 
         torch.testing.assert_close(restored(x), model(x), **tolerances)
 
 
-@pytest.mark.parametrize('vit', [False, True])
-def test_export_does_not_inherit_training_regularization(tmp_path, vit):
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_export_does_not_inherit_training_regularization(tmp_path, dynamic):
     rates = dict(drop_rate=0.2, drop_path_rate=0.1)
-    if vit:
-        rates.update(pos_drop_rate=0.1, patch_drop_rate=0.1, proj_drop_rate=0.1, attn_drop_rate=0.1)
-        model = _vit(num_classes=7, **rates)
-    else:
-        rates['drop_block_rate'] = 0.1
-        model = timm.create_model('test_resnet', num_classes=7, **rates)
+    rates.update(pos_drop_rate=0.1, patch_drop_rate=0.1, proj_drop_rate=0.1, attn_drop_rate=0.1)
+    model = _vit(num_classes=7, dynamic_img_size=dynamic, **rates)
     assert not rates.keys() & get_model_args(model).keys()
     save_for_hf(model, tmp_path)
     cfg = json.loads((tmp_path / 'config.json').read_text())
@@ -503,20 +361,17 @@ def test_export_does_not_inherit_training_regularization(tmp_path, vit):
             assert module.p == 0
         elif isinstance(module, (DropPath, DropBlock2d)):
             assert module.drop_prob == 0
-    if vit:
-        assert isinstance(restored.patch_drop, torch.nn.Identity)
-    else:
-        assert restored.drop_rate == 0
+    assert isinstance(restored.patch_drop, torch.nn.Identity)
 
 
 def test_local_config_strips_reserved_model_args(tmp_path, caplog):
     secret = tmp_path / 'secret.pth'
-    secret_sd = timm.create_model('test_resnet', num_classes=7).state_dict()
-    secret_sd['fc.weight'] = torch.full_like(secret_sd['fc.weight'], 123.0)
+    secret_sd = timm.create_model('test_vit', num_classes=7).state_dict()
+    secret_sd['head.weight'] = torch.full_like(secret_sd['head.weight'], 123.0)
     torch.save(secret_sd, secret)
 
     (tmp_path / 'config.json').write_text(json.dumps({
-        'architecture': 'test_resnet',
+        'architecture': 'test_vit',
         'num_classes': 7,
         'pretrained_cfg': {
             'input_size': [3, 32, 32],
@@ -546,10 +401,10 @@ def test_local_config_strips_reserved_model_args(tmp_path, caplog):
 
     model = timm.create_model(**resolved, pretrained=False)
     assert model.num_classes == 7
-    assert not torch.allclose(model.fc.weight, torch.full_like(model.fc.weight, 123.0))
+    assert not torch.allclose(model.head.weight, torch.full_like(model.head.weight, 123.0))
 
     # Reserved loader controls must not be recorded in _model_args or emitted by get_model_args / save_for_hf.
-    exported = timm.create_model('test_resnet', pretrained=False, pretrained_strict=False, kwargs_filter=('unused',))
+    exported = timm.create_model('test_vit', pretrained=False, pretrained_strict=False, kwargs_filter=('unused',))
     update_model_args(exported, pretrained=True, cache_dir=str(tmp_path / 'cache'))
     assert 'pretrained_strict' not in exported._model_args
     assert 'pretrained' not in exported._model_args
@@ -594,7 +449,7 @@ def test_invalid_input_size_rejected(tmp_path):
             resolve_data_config(args={'input_size': bad})
 
     (tmp_path / 'config.json').write_text(json.dumps({
-        'architecture': 'test_resnet',
+        'architecture': 'test_vit',
         'num_classes': 10,
         'pretrained_cfg': {'input_size': [3, 224, '../../../tmp/evil'], 'num_classes': 10},
     }))

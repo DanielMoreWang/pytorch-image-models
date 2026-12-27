@@ -1,0 +1,7 @@
+model: vit_tiny_patch16_224
+num_classes: 100
+img_size: 224
+amp: true
+amp_dtype: bfloat16
+pin_mem: true
+persistent_workers: true

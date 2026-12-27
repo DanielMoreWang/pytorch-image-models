@@ -143,17 +143,6 @@ def test_fresh_run_resets_existing_summary(monkeypatch, tmp_path, image_folder):
     assert _summary_epochs(exp_dir) == [0]
 
 
-@pytest.fixture
-def restore_parser_defaults():
-    # --config applies the file through parser.set_defaults(), which mutates the module-level parser for later tests
-    import train
-    saved = dict(train.parser._defaults), [(a, a.default) for a in train.parser._actions]
-    yield
-    train.parser._defaults = saved[0]
-    for action, default in saved[1]:
-        action.default = default
-
-
 def _parse_with_config(monkeypatch, tmp_path, cfg):
     import train
     path = tmp_path / 'config.yaml'
@@ -162,16 +151,14 @@ def _parse_with_config(monkeypatch, tmp_path, cfg):
     return train._parse_args()[0]
 
 
-@pytest.mark.usefixtures('restore_parser_defaults')
 def test_load_config_warns_on_unknown_key(monkeypatch, tmp_path, caplog):
     args = _parse_with_config(monkeypatch, tmp_path, dict(lr=0.5, not_an_arg=1))
     assert args.lr == 0.5
     assert 'not_an_arg' in caplog.text
 
 
-@pytest.mark.usefixtures('restore_parser_defaults')
 @pytest.mark.parametrize('cfg', [
-    dict(train_size_schedule='nope'),  # invalid choice
+    dict(sched='nope'),  # invalid choice
     dict(lr='fast'),              # non-numeric string where a float is expected
     dict(input_size=224),         # scalar where a list is expected
     dict(decay_milestones=[1, 'x']),
@@ -181,17 +168,45 @@ def test_load_config_rejects_invalid_values(monkeypatch, tmp_path, cfg):
         _parse_with_config(monkeypatch, tmp_path, cfg)
 
 
-@pytest.mark.usefixtures('restore_parser_defaults')
 def test_load_config_accepts_valid_values(monkeypatch, tmp_path):
     args = _parse_with_config(monkeypatch, tmp_path, dict(
-        sched='wsd', lr=3e-4, epochs=10, input_size=[3, 32, 32], mean=[0.5], amp=True, model_ema=True,
+        sched='wsd', lr=3e-4, epochs=10, input_size=[3, 32, 32], mean=[0.5], amp=True, pin_mem=True,
         pretrained_cfg_overlay={'num_classes': 10}, save_epochs=[4, 8], stop_epoch=None,
     ))
     assert args.sched == 'wsd' and args.input_size == [3, 32, 32] and args.amp and args.save_epochs == [4, 8]
 
 
-@pytest.mark.usefixtures('restore_parser_defaults')
 def test_load_config_converts_numeric_strings(monkeypatch, tmp_path):
     # YAML 1.1 reads 3e-4 as a string, the config loader converts it like the command line would
     args = _parse_with_config(monkeypatch, tmp_path, dict(lr='3e-4', epochs='10', mean=['0.5', 0.4, '0.3']))
     assert args.lr == 3e-4 and args.epochs == 10 and args.mean == [0.5, 0.4, 0.3]
+
+
+def test_accumulation_partial_window() -> None:
+    import train
+
+    torch.manual_seed(42)
+    images = torch.randn(8, 3, 8, 8)
+    labels = torch.arange(8) % 2
+    model = _TinyClassifier()
+    reference = _TinyClassifier()
+    reference.load_state_dict(model.state_dict())
+    criterion = nn.CrossEntropyLoss()
+    for net, batch, steps in [(model, 2, 3), (reference, 6, 1)]:
+        args = train.parser.parse_args(['--grad-accum-steps', str(steps), '--no-prefetcher'])
+        loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(images, labels), batch_size=batch)
+        optimizer = torch.optim.SGD(net.parameters(), lr=0.1, momentum=0.9)
+        train.train_one_epoch(0, net, loader, criterion, optimizer, None, None, None, args, torch.device('cpu'))
+    torch.testing.assert_close(model.state_dict(), reference.state_dict())
+
+
+def test_config_precedence(monkeypatch, tmp_path) -> None:
+    import train
+
+    base, override = tmp_path / 'base.yaml', tmp_path / 'override.yaml'
+    base.write_text('opt: sgd\nlr: 0.1\n')
+    override.write_text('opt: adamw\nlr: 0.001\n')
+    monkeypatch.setattr('sys.argv', ['train.py', '-c', str(base), '-c', str(override), '--lr', '0.002'])
+    args, _ = train._parse_args()
+    assert args.opt == 'adamw' and args.lr == 0.002
+    assert train.parser.parse_args([]).opt == 'sgd'

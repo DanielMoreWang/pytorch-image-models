@@ -169,7 +169,7 @@ def test_non_grayscale_space_to_depth_conversion_remains_explicitly_unsupported(
 def test_create_model_transfers_multispectral_checkpoint(frames):
     import timm
 
-    source = timm.create_model('test_resnet', pretrained=False, in_chans=13, num_classes=2).eval()
+    source = timm.create_model('test_vit', img_size=32, pretrained=False, in_chans=13, num_classes=2).eval()
     cfg = dict(
         source.pretrained_cfg,
         state_dict=source.state_dict(),
@@ -177,7 +177,7 @@ def test_create_model_transfers_multispectral_checkpoint(frames):
         num_classes=2,
     )
     target = timm.create_model(
-        'test_resnet',
+        'test_vit', img_size=32,
         pretrained=True,
         in_chans=13 * frames,
         num_classes=2,

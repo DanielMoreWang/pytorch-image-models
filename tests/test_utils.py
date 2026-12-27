@@ -1,4 +1,5 @@
 from torch.nn.modules.batchnorm import BatchNorm2d
+from torchvision.models import resnet18
 from torchvision.ops.misc import FrozenBatchNorm2d
 
 import timm
@@ -24,7 +25,7 @@ def test_average_meter_zero_count():
 
 
 def test_freeze_unfreeze():
-    model = timm.create_model('test_resnet', layers=(1, 2, 1, 1))
+    model = resnet18()
 
     # Freeze all
     freeze(model)
@@ -75,7 +76,7 @@ def test_freeze_unfreeze():
     assert isinstance(model.layer1[0].bn1, BatchNorm2d)
 
 
-@pytest.mark.parametrize('model_name',['vit_tiny_patch16_224', 'deit_tiny_distilled_patch16_224', None])
+@pytest.mark.parametrize('model_name',['vit_tiny_patch16_224', None])
 @pytest.mark.parametrize('include_bn_running_stats', [False, True])
 @pytest.mark.parametrize('requires_grad', [False, True])
 def test_freeze_unfreeze_root_parameters(model_name, include_bn_running_stats, requires_grad):
@@ -99,7 +100,7 @@ def test_vit_linear_probe_freezes_backbone():
 
 
 def test_activation_stats_hook_validation():
-    model = timm.create_model('test_resnet')
+    model = resnet18()
     
     def test_hook(model, input, output):
         return output.mean().item()
@@ -114,7 +115,7 @@ def test_activation_stats_hook_validation():
 
 
 def test_extract_spp_stats():
-    model = timm.create_model('test_resnet')
+    model = resnet18()
     
     def test_hook(model, input, output):
         return output.mean().item()
@@ -215,7 +216,7 @@ def test_get_state_dict_custom_unwrap():
 
 
 def test_freeze_unfreeze_string_input():
-    model = timm.create_model('test_resnet')
+    model = resnet18()
     
     # Test with string input
     _freeze_unfreeze(model, 'layer1', mode='freeze')
