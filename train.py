@@ -113,7 +113,8 @@ aug.add_argument('--mixup-mode', choices=['batch', 'pair', 'elem'], default='bat
 aug.add_argument('--mixup-off-epoch', type=int, default=0)
 
 run = parser.add_argument_group('checkpoints and logging')
-run.add_argument('--output', default='./output/train')
+run.add_argument('--output', default='./output', help='Root for metrics/ and checkpoints/')
+run.add_argument('--group', default='train', help='Relative experiment group, e.g. lr_sweep/adamw_fused')
 run.add_argument('--experiment', default='')
 run.add_argument('--resume', default='', help='Checkpoint path or auto for a named experiment')
 run.add_argument('--checkpoint-hist', type=int, default=10)
@@ -326,8 +327,21 @@ def validate(
     return evaluator.compute()
 
 
+def _run_directory(root: Path, category: str, group: str, name: str) -> Path:
+    """Keep run files inside the selected output tree."""
+    path = root / category
+    for part in (group, name):
+        if not isinstance(part, str) or not Path(part).parts or Path(part).anchor or '..' in Path(part).parts:
+            raise ValueError(f'Expected a relative group and experiment name, got {part!r}')
+        path /= part
+    if path.resolve() != root.resolve() / category / group / name:
+        raise ValueError(f'Output path escapes {category}: {path}')
+    return path
+
+
 def main() -> None:
-    utils.setup_default_logging()
+    if not logging.root.handlers:
+        utils.setup_default_logging()
     args, args_text = _parse_args()
     device = torch.device(args.device)
     if device.type == 'cuda':
@@ -344,6 +358,45 @@ def main() -> None:
     if args.grad_checkpointing:
         model.set_grad_checkpointing()
     config = resolve_input_data_config(model, vars(args))
+    name = args.experiment or f'{datetime.now():%Y%m%d-%H%M%S}-{args.model}-{config["input_size"][-1]}'
+    root = Path(args.output)
+    metrics = _run_directory(root, 'metrics', args.group, name)
+    checkpoints = _run_directory(root, 'checkpoints', args.group, name)
+    if args.resume == 'auto' and not (checkpoints / 'last.pth.tar').is_file():
+        legacy = root / args.group / name
+        existing = any(
+            (folder / file).exists()
+            for folder in (metrics, legacy, root / name)
+            for file in ('summary.csv', 'args.yaml', 'last.pth.tar')
+        )
+        if existing or any(checkpoints.glob('*.pth.tar')):
+            raise FileNotFoundError(f'Missing {checkpoints / "last.pth.tar"}. Check the group or migrate old runs.')
+
+    metrics.mkdir(parents=True, exist_ok=True)
+    checkpoints.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(metrics / 'train.log', mode='a' if args.resume else 'w', encoding='utf-8')
+    handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(name)s %(message)s'))
+    logging.root.addHandler(handler)
+    try:
+        _train(args, args_text, model, config, device, name, metrics, checkpoints)
+    except Exception:
+        _logger.exception('Training failed')
+        raise
+    finally:
+        logging.root.removeHandler(handler)
+        handler.close()
+
+
+def _train(
+        args: argparse.Namespace,
+        args_text: str,
+        model: nn.Module,
+        config: dict,
+        device: torch.device,
+        name: str,
+        metrics: Path,
+        checkpoints: Path,
+) -> None:
     model.to(device)
     train_loader, val_loader, mix = make_loaders(args, config, device)
     criterion = create_classification_loss(smoothing=args.smoothing, soft_targets=mix is not None).to(device)
@@ -358,17 +411,15 @@ def main() -> None:
     params = sum(p.numel() for p in model.parameters())
     _logger.info('%s, %d parameters, %s lr=%g', args.model, params, args.opt, args.lr)
 
-    name = args.experiment or f'{datetime.now():%Y%m%d-%H%M%S}-{args.model}-{config["input_size"][-1]}'
-    output = Path(args.output) / name
-    output.mkdir(parents=True, exist_ok=True)
     saver = utils.CheckpointSaver(
-        model, optimizer, args=args, amp_scaler=scaler, checkpoint_dir=str(output), max_history=args.checkpoint_hist,
+        model, optimizer, args=args, amp_scaler=scaler, checkpoint_dir=str(checkpoints),
+        recovery_dir=str(checkpoints), max_history=args.checkpoint_hist,
     )
-    checkpoint = output / 'last.pth.tar' if args.resume == 'auto' else Path(args.resume)
+    checkpoint = checkpoints / 'last.pth.tar' if args.resume == 'auto' else Path(args.resume)
     start = 0
     if args.resume and (args.resume != 'auto' or checkpoint.exists()):
         start = resume_checkpoint(model, str(checkpoint), optimizer, scaler) or 0
-        if checkpoint.resolve().parent == output.resolve():
+        if checkpoint.resolve().parent == checkpoints.resolve():
             saver.load_state_dict_from_checkpoint(str(checkpoint))
 
     updates = math.ceil(len(train_loader) / args.grad_accum_steps)
@@ -384,8 +435,8 @@ def main() -> None:
     if start >= stop:
         return
 
-    (output / 'args.yaml').write_text(args_text)
-    summary = output / 'summary.csv'
+    (metrics / 'args.yaml').write_text(args_text)
+    summary = metrics / 'summary.csv'
     performance_fields = ('train_time', 'train_throughput', 'step_time_ms', 'peak_memory_gib')
     utils.trim_summary(summary, start, extra_fields=performance_fields)
     if args.log_wandb:

@@ -77,17 +77,54 @@ when comparing optimizers. The original CLI defaulted to ResNet-50 with the mode
   checks and AdamW fallback. Its YAML can also set `fallback_list: ['head.*']` under `opt_kwargs`.
 - Use `--log-wandb --wandb-project vit-optim` to opt into WandB. Metrics are saved locally by default.
 
-Runs write `args.yaml`, `summary.csv`, `last.pth.tar`, ranked checkpoints and `model_best.pth.tar`
-under `output/train/<experiment>/`. Best means highest validation top-1. Repeat the command with
-`--resume auto` to continue. Keep the same optimizer, schedule, data and batch settings.
+## Outputs and resume
+
+Use `--output ./output` and `--group train` (the defaults) or select a nested group such as
+`--group lr_sweep/adamw_fused`. Group and experiment names must be relative paths without `..`.
+The two trees share the same group and experiment name.
+
+| Directory under the output root | Files |
+| --- | --- |
+| `metrics/<group>/<experiment>/` | `args.yaml`, `summary.csv`, `train.log` |
+| `checkpoints/<group>/<experiment>/` | `last.pth.tar`, `model_best.pth.tar`, ranked checkpoints and milestones |
+
+Training logs go to the console and file automatically. Remove external `tee` commands from sweeps.
+A fresh run with an existing name resets its log and summary. Use a unique experiment name for new trials.
+Best means highest validation top-1. Repeat the command with `--resume auto` to continue from
+`last.pth.tar` and append to the log. If prior metrics exist without that checkpoint, auto resume stops.
+Keep the same optimizer, schedule, data and batch settings.
 `--stop-epoch 10` pauses after ten epochs without shortening the schedule. Validation and checkpoint
 saving follow `--val-interval`, with extra saves at `--save-epochs` and the final epoch.
 
 ```bash
 python validate.py --data-dir /path/to/imagenet100 --split val --num-classes 100 \
-  --checkpoint output/train/tiny-adamw-42/model_best.pth.tar
+  --checkpoint output/checkpoints/train/tiny-adamw-42/model_best.pth.tar
 python benchmark.py --num-classes 100 -b 32 --amp --amp-dtype bfloat16
 python -m pytest -q tests/test_train_resume.py tests/test_optim.py tests/test_scheduler.py
+```
+
+### Migrate legacy runs and sync metrics
+
+Stop writers before migration. Run the preview on each machine that has old results. The second command
+moves recognized files on the same filesystem using hard links. It preserves unknown files and empty
+directories, refuses conflicts and can be repeated after interruption. Use a filesystem supporting hard links.
+
+```bash
+python scripts/migrate_outputs.py --output ./output --dry-run
+python scripts/migrate_outputs.py --output ./output
+```
+
+For example, migrate `output/lr_sweep/adamw_fused/<experiment>/` from the `output` root and resume
+with `--output ./output --group lr_sweep/adamw_fused --experiment <experiment> --resume auto`.
+Runs directly under the root use group `train`. A sibling `<experiment>.log` becomes `train.log`.
+Old YAML files retain their original CLI settings. Override their output and group when reusing them.
+
+On the analysis machine, replace the remote host and repository path below. The trailing slash copies
+the contents of the metrics tree. Add `--exclude='*.log'` to omit training logs.
+
+```bash
+mkdir -p output/metrics
+rsync -avz user@server:/path/to/repo/output/metrics/ ./output/metrics/
 ```
 
 ## Code and limits

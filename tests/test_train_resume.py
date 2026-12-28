@@ -80,15 +80,16 @@ def _checkpoint_epoch(path):
 @needs_checkpoint_load
 @pytest.mark.usefixtures('isolate_cli_backend_flags')
 def test_stop_epoch_and_milestones(monkeypatch, tmp_path, image_folder):
-    exp_dir = tmp_path / 'stop'
+    exp_dir = tmp_path / 'metrics' / 'train' / 'stop'
+    checkpoints = tmp_path / 'checkpoints' / 'train' / 'stop'
     _run_train(monkeypatch, _train_args(
         image_folder, tmp_path, experiment='stop', epochs=4, stop_epoch=2, save_epochs=[1, 2], val_interval=2,
     ))
     # the milestone at 1 completed epoch forces an eval the val interval would skip, the stop epoch is always evaluated
     assert _summary_epochs(exp_dir) == [0, 1]
-    assert (exp_dir / 'milestone-1.pth.tar').exists() and (exp_dir / 'milestone-2.pth.tar').exists()
-    assert _checkpoint_epoch(exp_dir / 'milestone-2.pth.tar') == 1
-    assert _checkpoint_epoch(exp_dir / 'last.pth.tar') == 1
+    assert (checkpoints / 'milestone-1.pth.tar').exists() and (checkpoints / 'milestone-2.pth.tar').exists()
+    assert _checkpoint_epoch(checkpoints / 'milestone-2.pth.tar') == 1
+    assert _checkpoint_epoch(checkpoints / 'last.pth.tar') == 1
     args = yaml.safe_load((exp_dir / 'args.yaml').read_text())
     assert args['epochs'] == 4 and args['stop_epoch'] == 2
 
@@ -102,12 +103,13 @@ def test_stop_epoch_out_of_range(monkeypatch, tmp_path, image_folder):
 @needs_checkpoint_load
 @pytest.mark.usefixtures('isolate_cli_backend_flags')
 def test_resume_auto_in_place(monkeypatch, tmp_path, image_folder):
-    exp_dir = tmp_path / 'auto'
+    exp_dir = tmp_path / 'metrics' / 'train' / 'auto'
+    checkpoints = tmp_path / 'checkpoints' / 'train' / 'auto'
     base = dict(experiment='auto', epochs=4, resume='auto', checkpoint_hist=2)
     # no checkpoint yet, auto starts a fresh run and stops after 2 epochs
     _run_train(monkeypatch, _train_args(image_folder, tmp_path, stop_epoch=2, **base))
     assert _summary_epochs(exp_dir) == [0, 1]
-    assert _checkpoint_epoch(exp_dir / 'last.pth.tar') == 1
+    assert _checkpoint_epoch(checkpoints / 'last.pth.tar') == 1
 
     # Simulate the six-column summary produced before performance metrics were added.
     summary = exp_dir / 'summary.csv'
@@ -119,16 +121,16 @@ def test_resume_auto_in_place(monkeypatch, tmp_path, image_folder):
     # same command without the stop, picks up from last.pth.tar and runs the remaining epochs in the same dir
     _run_train(monkeypatch, _train_args(image_folder, tmp_path, **base))
     assert _summary_epochs(exp_dir) == [0, 1, 2, 3]
-    assert _checkpoint_epoch(exp_dir / 'last.pth.tar') == 3
+    assert _checkpoint_epoch(checkpoints / 'last.pth.tar') == 3
     # the ranked history was restored so the max_history limit still holds across the resume
-    assert len(list(exp_dir.glob('checkpoint-*.pth.tar'))) == 2
+    assert len(list(checkpoints.glob('checkpoint-*.pth.tar'))) == 2
     # model_best tracks the best metric over the whole run, not just the epochs after the resume
     with (exp_dir / 'summary.csv').open() as f:
         rows = list(csv.DictReader(f))
     assert rows[0]['train_time'] == '' and float(rows[2]['train_time']) > 0
     assert rows[0]['lr'] == old_rows[1][-1]
     best = max(range(len(rows)), key=lambda i: (float(rows[i]['eval_top1']), -i))
-    assert _checkpoint_epoch(exp_dir / 'model_best.pth.tar') == best
+    assert _checkpoint_epoch(checkpoints / 'model_best.pth.tar') == best
     # args.yaml records the command as given, so re-running it is idempotent
     assert yaml.safe_load((exp_dir / 'args.yaml').read_text())['resume'] == 'auto'
 
@@ -145,7 +147,7 @@ def test_resume_auto_requires_experiment(monkeypatch, tmp_path, image_folder):
 
 @pytest.mark.usefixtures('isolate_cli_backend_flags')
 def test_fresh_run_resets_existing_summary(monkeypatch, tmp_path, image_folder):
-    exp_dir = tmp_path / 'fresh'
+    exp_dir = tmp_path / 'metrics' / 'train' / 'fresh'
     _run_train(monkeypatch, _train_args(image_folder, tmp_path, experiment='fresh', epochs=2))
     assert _summary_epochs(exp_dir) == [0, 1]
     _run_train(monkeypatch, _train_args(image_folder, tmp_path, experiment='fresh', epochs=1))
@@ -230,10 +232,85 @@ def test_epoch_metrics_with_skipped_validation(monkeypatch, tmp_path, image_fold
     _run_train(monkeypatch, _train_args(
         image_folder, tmp_path, experiment='metrics', epochs=2, val_interval=2, log_interval=1,
     ))
-    with (tmp_path / 'metrics' / 'summary.csv').open() as f:
+    with (tmp_path / 'metrics' / 'train' / 'metrics' / 'summary.csv').open() as f:
         first, last = csv.DictReader(f)
     assert first['eval_top1'] == '' and last['eval_top1']
     for row in (first, last):
         assert float(row['train_time']) * float(row['train_throughput']) == pytest.approx(8)
         assert float(row['step_time_ms']) > 0
         assert row['peak_memory_gib'] == ''
+
+
+@needs_checkpoint_load
+@pytest.mark.usefixtures('isolate_cli_backend_flags')
+def test_migrate_and_resume(monkeypatch, tmp_path, image_folder, caplog) -> None:
+    import logging
+    from scripts import migrate_outputs
+
+    caplog.set_level(logging.INFO)
+    root = tmp_path / 'output'
+    group = 'lr_sweep/adamw'
+    metrics = root / 'metrics' / group / 'run'
+    checkpoints = root / 'checkpoints' / group / 'run'
+    argv = _train_args(image_folder, root, group=group, experiment='run', epochs=2, resume='auto')
+    _run_train(monkeypatch, [*argv, '--stop-epoch', '1'])
+    assert {p.name for p in metrics.iterdir()} == {'args.yaml', 'summary.csv', 'train.log'}
+    assert all(p.name.endswith('.pth.tar') for p in checkpoints.iterdir())
+    first_log = (metrics / 'train.log').read_text()
+    assert 'Epoch 0' in first_log
+
+    legacy = root / group / 'run'
+    legacy.mkdir(parents=True)
+    (metrics / 'train.log').rename(legacy.with_suffix('.log'))
+    for folder in (metrics, checkpoints):
+        for file in folder.iterdir():
+            file.rename(legacy / file.name)
+    (legacy / 'notes.txt').write_text('keep')
+    with pytest.raises(FileNotFoundError):
+        _run_train(monkeypatch, argv)
+    command = ['migrate_outputs.py', '--output', str(root)]
+    monkeypatch.setattr('sys.argv', [*command, '--dry-run'])
+    migrate_outputs.main()
+    assert (legacy / 'summary.csv').exists()
+    monkeypatch.setattr('sys.argv', command)
+    migrate_outputs.main()
+    assert not migrate_outputs.plan_moves(root)
+    assert (legacy / 'notes.txt').read_text() == 'keep'
+    assert (checkpoints / 'last.pth.tar').samefile(checkpoints / 'model_best.pth.tar')
+    _run_train(monkeypatch, argv)
+    assert _summary_epochs(metrics) == [0, 1]
+    log = (metrics / 'train.log').read_text()
+    assert log.startswith(first_log) and 'Epoch 1' in log
+    (checkpoints / 'last.pth.tar').unlink()
+    with pytest.raises(FileNotFoundError):
+        _run_train(monkeypatch, argv)
+    assert (metrics / 'train.log').read_text() == log
+
+
+def test_output_conflicts_and_paths(tmp_path) -> None:
+    import train
+    from scripts.migrate_outputs import plan_moves
+
+    for group, name in [('..', 'run'), ('train', '../run'), ('train', str(tmp_path))]:
+        with pytest.raises(ValueError):
+            train._run_directory(tmp_path, 'metrics', group, name)
+    for folder in (tmp_path / 'run', tmp_path / 'metrics' / 'train' / 'run'):
+        folder.mkdir(parents=True)
+        (folder / 'args.yaml').write_text('config')
+    with pytest.raises(FileExistsError):
+        plan_moves(tmp_path)
+
+
+@pytest.mark.usefixtures('isolate_cli_backend_flags')
+def test_failed_run_log_and_metrics_only_resume(monkeypatch, tmp_path, image_folder) -> None:
+    metrics = tmp_path / 'metrics' / 'train' / 'failed'
+    argv = _train_args(image_folder, tmp_path, experiment='failed', epochs=1, resume='auto')
+    with pytest.raises(ValueError, match='stop-epoch'):
+        _run_train(monkeypatch, [*argv, '--stop-epoch', '2'])
+    log = (metrics / 'train.log').read_text()
+    assert 'Training failed' in log and 'ValueError' in log
+    (metrics / 'args.yaml').write_text('epochs: 1')
+    with pytest.raises(FileNotFoundError):
+        _run_train(monkeypatch, argv)
+    assert (metrics / 'args.yaml').read_text() == 'epochs: 1'
+    assert (metrics / 'train.log').read_text() == log

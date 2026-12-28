@@ -21,7 +21,7 @@ their overhead. A future exact-replay experiment should also capture sampler and
 ## Reading training metrics
 
 Progress lines show cumulative averages since the start of the current epoch. Each epoch adds a row
-to `summary.csv` and, when enabled, WandB. Skipped validation leaves evaluation cells empty and
+to `output/metrics/<group>/<experiment>/summary.csv` and, when enabled, WandB. Skipped validation leaves evaluation cells empty and
 does not trigger a checkpoint. Resuming an older run leaves new columns empty for historical rows.
 
 | Column | Meaning |
